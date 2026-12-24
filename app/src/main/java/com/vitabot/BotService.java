@@ -5,9 +5,7 @@ import android.accessibilityservice.GestureDescription;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -43,7 +41,6 @@ public class BotService extends AccessibilityService {
     private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private SharedPreferences prefs;
 
     public static String logTail() {
         String s = LOG.toString();
@@ -61,9 +58,6 @@ public class BotService extends AccessibilityService {
     public void onInterrupt() { }
 
     public void onServiceConnected() {
-        prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
-        resCode = prefs.getInt("resCode", -999);
-        try { data = prefs.getParcelable("data"); } catch (Throwable t) { }
         DisplayMetrics dm = getResources().getDisplayMetrics();
         dispW = dm.widthPixels;
         dispH = dm.heightPixels;
