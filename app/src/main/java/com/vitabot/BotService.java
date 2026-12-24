@@ -103,6 +103,14 @@ public class BotService extends AccessibilityService {
                 startForeground(1, n);
             MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             mp = m.getMediaProjection(code, d);
+            // ОБЯЗАТЕЛЬНО для Android 14+
+            mp.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    log("проекция остановлена");
+                    projReady = false;
+                }
+            }, main);
             reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireLatestImage();
