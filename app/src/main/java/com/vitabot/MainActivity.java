@@ -2,6 +2,7 @@ package com.vitabot;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.provider.Settings;
@@ -9,25 +10,32 @@ import android.widget.Button;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.LinearLayout;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
     private TextView tv;
     private final Handler h = new Handler();
+    private MediaProjectionManager mpm;
     private final Runnable tick = new Runnable() {
         public void run() {
             tv.setText(BotService.status + "\n\n" + BotService.logTail());
-            h.postDelayed(this, 1000);
+            h.postDelayed(this, 700);
         }
     };
 
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(24, 24, 24, 24);
         Button toggle = new Button(this);
         toggle.setText("Старт / Стоп");
-        toggle.setOnClickListener(v -> BotService.running = !BotService.running);
+        toggle.setOnClickListener(v -> {
+            if (BotService.running) { BotService.running = false; return; }
+            if (BotService.resCode != -1) { BotService.running = true; }
+            else startActivityForResult(mpm.createScreenCaptureIntent(), 1);
+        });
         Button acc = new Button(this);
         acc.setText("Настройки спец. возможностей");
         acc.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
@@ -40,5 +48,17 @@ public class MainActivity extends Activity {
         root.addView(sc, new LinearLayout.LayoutParams(-1, -1));
         setContentView(root);
         h.post(tick);
+    }
+
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 1 && res == RESULT_OK && data != null) {
+            BotService.resCode = res;
+            BotService.data = data;
+            BotService.running = true;
+            Toast.makeText(this, "Захват включён, бот играет", Toast.LENGTH_SHORT).show();
+        } else {
+            Toast.makeText(this, "Разрешение на захват не дано", Toast.LENGTH_SHORT).show();
+        }
     }
 }
