@@ -37,6 +37,7 @@ public class BotService extends AccessibilityService {
     private VirtualDisplay vd;
     private ImageReader reader;
     private boolean projReady = false;
+    private boolean asked = false;
     private int dispW, dispH, dispDpi;
     private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
@@ -67,6 +68,7 @@ public class BotService extends AccessibilityService {
                     if (!projReady) {
                         if (resCode != -1) { final int c = resCode; final Intent d = data;
                             main.post(() -> buildProjection(c, d)); }
+                        else if (!asked) { asked = true; log("жду разрешения: нажми Старт и «Начать сейчас»"); }
                         Thread.sleep(500); continue;
                     }
                     Bitmap im;
@@ -82,12 +84,12 @@ public class BotService extends AccessibilityService {
 
     private void buildProjection(int code, Intent d) {
         try {
-            MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-            mp = m.getMediaProjection(code, d);
             notif();
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(1, notifObj(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             else startForeground(1, notifObj());
+            MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            mp = m.getMediaProjection(code, d);
             reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireLatestImage();
@@ -195,7 +197,7 @@ public class BotService extends AccessibilityService {
                 tiles.add(t);
             }
         }
-        if (tiles.isEmpty()) { log("кадр есть, плиток не вижу (открыто не то окно?)"); return; }
+        if (tiles.isEmpty()) { log("кадр есть, плиток не вижу"); return; }
         ArrayList<double[]> tray = new ArrayList<>();
         for (int i = 0; i < CAP; i++) {
             double sx = W * (0.27 + 0.115 * i), sw = W * 0.115, sy = H * 0.115, sh = H * 0.05;
