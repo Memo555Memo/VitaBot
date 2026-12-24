@@ -1,9 +1,7 @@
 package com.vitabot;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,7 +16,6 @@ public class MainActivity extends Activity {
     private TextView tv;
     private final Handler h = new Handler();
     private MediaProjectionManager mpm;
-    private SharedPreferences prefs;
     private final Runnable tick = new Runnable() {
         public void run() {
             tv.setText(BotService.status + "\n\n" + BotService.logTail());
@@ -29,9 +26,6 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
-        BotService.resCode = prefs.getInt("resCode", -999);
-        try { BotService.data = prefs.getParcelable("data"); } catch (Throwable t) { }
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(24, 24, 24, 24);
@@ -64,7 +58,6 @@ public class MainActivity extends Activity {
         if (req == 1 && res == RESULT_OK && d != null) {
             BotService.resCode = res;
             BotService.data = d;
-            prefs.edit().putInt("resCode", res).putParcelable("data", d).apply();
             BotService.running = true;
             Toast.makeText(this, "Захват включён, бот играет", Toast.LENGTH_SHORT).show();
         } else {
