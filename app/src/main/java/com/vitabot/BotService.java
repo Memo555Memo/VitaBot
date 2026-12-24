@@ -28,7 +28,7 @@ import java.util.ArrayList;
 public class BotService extends AccessibilityService {
     public static volatile boolean running = false;
     public static volatile String status = "ожидание";
-    public static int resCode = -1;
+    public static int resCode = -999;
     public static Intent data;
     private static final StringBuilder LOG = new StringBuilder();
     private static final int CAP = 4;
@@ -62,7 +62,8 @@ public class BotService extends AccessibilityService {
 
     public void onServiceConnected() {
         prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
-        resCode = prefs.getInt("resCode", -1);
+        resCode = prefs.getInt("resCode", -999);
+        try { data = prefs.getParcelable("data"); } catch (Throwable t) { }
         DisplayMetrics dm = getResources().getDisplayMetrics();
         dispW = dm.widthPixels;
         dispH = dm.heightPixels;
@@ -73,7 +74,7 @@ public class BotService extends AccessibilityService {
                 try {
                     if (!running) { Thread.sleep(300); continue; }
                     if (!projReady) {
-                        if (resCode != -1 && data != null) {
+                        if (resCode != -999 && data != null) {
                             buildProjection(resCode, data);
                         } else {
                             log("жду разрешения");
