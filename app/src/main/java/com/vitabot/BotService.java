@@ -19,6 +19,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -43,11 +44,19 @@ public class BotService extends AccessibilityService {
     private long lastShuffle = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
 
+    // ДИАГНОСТИКА: ловим любое падение любого потока и пишем причину в лог
+    public BotService() {
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            LOG.append("ПАДЕНИЕ ПОТОКА: ").append(Log.getStackTraceString(e)).append('\n');
+            status = "ПАДЕНИЕ ПОТОКА: " + e;
+        });
+    }
+
     public static String logTail() {
         String s = LOG.toString();
         String[] p = s.split("\n");
         StringBuilder r = new StringBuilder();
-        for (int i = Math.max(0, p.length - 18); i < p.length; i++) r.append(p[i]).append('\n');
+        for (int i = Math.max(0, p.length - 24); i < p.length; i++) r.append(p[i]).append('\n');
         return r.toString();
     }
     private static void log(String s) {
@@ -59,31 +68,39 @@ public class BotService extends AccessibilityService {
     public void onInterrupt() { }
 
     public void onServiceConnected() {
-        DisplayMetrics dm = getResources().getDisplayMetrics();
-        dispW = dm.widthPixels; dispH = dm.heightPixels; dispDpi = dm.densityDpi;
-        new Thread(() -> {
-            while (true) {
-                try {
-                    if (!running) { Thread.sleep(300); continue; }
-                    if (!projReady) {
-                        if (resCode != -1) { final int c = resCode; final Intent d = data;
-                            main.post(() -> buildProjection(c, d)); }
-                        else if (!asked) { asked = true; log("жду разрешения: нажми Старт и «Начать сейчас»"); }
-                        Thread.sleep(500); continue;
-                    }
-                    Bitmap im;
-                    synchronized (LOCK) { im = lastFrame; }
-                    if (im == null) { log("нет кадра"); Thread.sleep(300); continue; }
-                    step(im.copy(Bitmap.Config.ARGB_8888, false));
-                    Thread.sleep(450);
-                } catch (Throwable t) { log("ошибка: " + t);
-                    try { Thread.sleep(800); } catch (Exception ignored) { } }
-            }
-        }).start();
+        log("onServiceConnected вызван");
+        try {
+            DisplayMetrics dm = getResources().getDisplayMetrics();
+            dispW = dm.widthPixels; dispH = dm.heightPixels; dispDpi = dm.densityDpi;
+            log("экран: " + dispW + "x" + dispH + " api=" + Build.VERSION.SDK_INT);
+            new Thread(() -> {
+                while (true) {
+                    try {
+                        if (!running) { Thread.sleep(300); continue; }
+                        if (!projReady) {
+                            if (resCode != -1) { final int c = resCode; final Intent d = data;
+                                main.post(() -> buildProjection(c, d)); }
+                            else if (!asked) { asked = true; log("жду разрешения: нажми Старт и «Начать сейчас»"); }
+                            Thread.sleep(500); continue;
+                        }
+                        Bitmap im;
+                        synchronized (LOCK) { im = lastFrame; }
+                        if (im == null) { log("нет кадра"); Thread.sleep(300); continue; }
+                        step(im.copy(Bitmap.Config.ARGB_8888, false));
+                        Thread.sleep(450);
+                    } catch (Throwable t) { log("ошибка потока: " + Log.getStackTraceString(t));
+                        try { Thread.sleep(800); } catch (Exception ignored) { } }
+                }
+            }, "botloop").start();
+            log("поток запущен");
+        } catch (Throwable t) {
+            log("ПАДЕНИЕ ПРИ СТАРТЕ: " + Log.getStackTraceString(t));
+        }
     }
 
     private void buildProjection(int code, Intent d) {
         try {
+            log("строю проекцию...");
             notif();
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(1, notifObj(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
@@ -103,7 +120,7 @@ public class BotService extends AccessibilityService {
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, main);
             projReady = true;
             log("глаза включены: " + dispW + "x" + dispH);
-        } catch (Throwable t) { log("проекция: " + t); }
+        } catch (Throwable t) { log("ПАДЕНИЕ ПРОЕКЦИИ: " + Log.getStackTraceString(t)); }
     }
 
     private Notification notifObj() {
