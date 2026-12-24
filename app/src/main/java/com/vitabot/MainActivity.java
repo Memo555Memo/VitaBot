@@ -1,9 +1,7 @@
 package com.vitabot;
 
 import android.app.Activity;
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.media.projection.MediaProjectionManager;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,7 +16,6 @@ public class MainActivity extends Activity {
     private TextView tv;
     private final Handler h = new Handler();
     private MediaProjectionManager mpm;
-    private SharedPreferences prefs;
     private final Runnable tick = new Runnable() {
         public void run() {
             tv.setText(BotService.status + "\n\n" + BotService.logTail());
@@ -29,8 +26,6 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         mpm = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
-        BotService.resCode = prefs.getInt("resCode", -1);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(24, 24, 24, 24);
@@ -38,7 +33,7 @@ public class MainActivity extends Activity {
         toggle.setText("Старт / Стоп");
         toggle.setOnClickListener(v -> {
             if (BotService.running) { BotService.running = false; return; }
-            if (BotService.resCode != -1) { BotService.running = true; }
+            if (BotService.resCode != -1 && BotService.data != null) { BotService.running = true; }
             else startActivityForResult(mpm.createScreenCaptureIntent(), 1);
         });
         Button acc = new Button(this);
@@ -59,7 +54,7 @@ public class MainActivity extends Activity {
         super.onActivityResult(req, res, data);
         if (req == 1 && res == RESULT_OK && data != null) {
             BotService.resCode = res;
-            prefs.edit().putInt("resCode", res).apply();
+            BotService.data = data;
             BotService.running = true;
             Toast.makeText(this, "Захват включён, бот играет", Toast.LENGTH_SHORT).show();
         } else {
