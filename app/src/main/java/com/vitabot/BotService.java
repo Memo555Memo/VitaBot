@@ -80,7 +80,7 @@ public class BotService extends AccessibilityService {
                     synchronized (LOCK) { im = lastFrame; }
                     if (im == null) { Thread.sleep(300); continue; }
                     step(im.copy(Bitmap.Config.ARGB_8888, false));
-                    Thread.sleep(450);
+                    Thread.sleep(600);
                 } catch (Throwable t) {
                     log("ошибка: " + t.toString());
                     try { Thread.sleep(800); } catch (Exception ignored) { }
@@ -91,19 +91,25 @@ public class BotService extends AccessibilityService {
 
     private void buildProjection(int code, Intent d) {
         try {
+            // 1. Сначала создаём канал и уведомление
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26)
                 nm.createNotificationChannel(new NotificationChannel("v", "V", NotificationManager.IMPORTANCE_LOW));
             Notification n = new Notification.Builder(this, "v")
                 .setContentTitle("VitaBot").setContentText("работает")
                 .setSmallIcon(android.R.drawable.ic_menu_camera).build();
+            
+            // 2. СТРОГО ПЕРЕД getMediaProjection - startForeground
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            else
+            else if (Build.VERSION.SDK_INT >= 26)
                 startForeground(1, n);
+            
+            // 3. Только теперь getMediaProjection
             MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             mp = m.getMediaProjection(code, d);
-            // ОБЯЗАТЕЛЬНО для Android 14+
+            
+            // 4. Callback обязателен для Android 14+
             mp.registerCallback(new MediaProjection.Callback() {
                 @Override
                 public void onStop() {
@@ -111,6 +117,8 @@ public class BotService extends AccessibilityService {
                     projReady = false;
                 }
             }, main);
+            
+            // 5. ImageReader
             reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireLatestImage();
@@ -122,6 +130,8 @@ public class BotService extends AccessibilityService {
                     img.close();
                 }
             }, main);
+            
+            // 6. VirtualDisplay
             vd = mp.createVirtualDisplay("cap", dispW, dispH, dispDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, main);
             projReady = true;
@@ -246,6 +256,6 @@ public class BotService extends AccessibilityService {
         Tile t = tiles.get(best);
         log("ход " + (int) t.cx + "," + (int) t.cy + " полка=" + occ);
         tap(t.cx / W, t.cy / H);
-        try { Thread.sleep(500); } catch (Exception ignored) { }
+        try { Thread.sleep(700); } catch (Exception ignored) { }
     }
 }
