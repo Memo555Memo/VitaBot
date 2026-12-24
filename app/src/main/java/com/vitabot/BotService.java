@@ -5,9 +5,7 @@ import android.accessibilityservice.GestureDescription;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
-import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -45,7 +43,6 @@ public class BotService extends AccessibilityService {
     private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
-    private SharedPreferences prefs;
 
     public BotService() {
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
@@ -71,9 +68,6 @@ public class BotService extends AccessibilityService {
 
     public void onServiceConnected() {
         log("onServiceConnected вызван");
-        prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
-        resCode = prefs.getInt("resCode", -1);
-        log("resCode из памяти: " + resCode);
         try {
             DisplayMetrics dm = getResources().getDisplayMetrics();
             dispW = dm.widthPixels; dispH = dm.heightPixels; dispDpi = dm.densityDpi;
@@ -83,10 +77,8 @@ public class BotService extends AccessibilityService {
                     try {
                         if (!running) { Thread.sleep(300); continue; }
                         if (!projReady) {
-                            if (resCode != -1) { 
-                                final int c = resCode;
-                                main.post(() -> buildProjection(c, null)); 
-                            }
+                            if (resCode != -1 && data != null) { final int c = resCode; final Intent d = data;
+                                main.post(() -> buildProjection(c, d)); }
                             else if (!asked) { asked = true; log("жду разрешения: нажми Старт и «Начать сейчас»"); }
                             Thread.sleep(500); continue;
                         }
@@ -201,16 +193,16 @@ public class BotService extends AccessibilityService {
         int[] stack = new int[w * h];
         for (int i = 0; i < w * h; i++) {
             if (!mask[i] || seen[i]) continue;
-            int sp = 0; stack[sp++] = i; seen[i] = 1;
+            int sp = 0; stack[sp++] = i; seen[i] = true;
             int minx = w, maxx = 0, miny = h, maxy = 0, area = 0;
             while (sp > 0) {
                 int p = stack[--sp], px = p % w, py = p / w; area++;
                 if (px < minx) minx = px; if (px > maxx) maxx = px;
                 if (py < miny) miny = py; if (py > maxy) maxy = py;
-                if (px > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = 1; stack[sp++] = p - 1; }
-                if (px < w - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = 1; stack[sp++] = p + 1; }
-                if (py > 0 && mask[p - w] && !seen[p - w]) { seen[p - w] = 1; stack[sp++] = p - w; }
-                if (py < h - 1 && mask[p + w] && !seen[p + w]) { seen[p + w] = 1; stack[sp++] = p + w; }
+                if (px > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = true; stack[sp++] = p - 1; }
+                if (px < w - 1 && mask[p + 1] && !seen[p + 1]) { seen[p + 1] = true; stack[sp++] = p + 1; }
+                if (py > 0 && mask[p - w] && !seen[p - w]) { seen[p - w] = true; stack[sp++] = p - w; }
+                if (py < h - 1 && mask[p + w] && !seen[p + w]) { seen[p + w] = true; stack[sp++] = p + w; }
             }
             double bw = maxx - minx + 1, bh = maxy - miny + 1;
             if (bw > tw * 0.7 && bw < tw * 1.25 && bh > th * 0.7 && bh < th * 1.25 && area > tw * th * 0.45) {
