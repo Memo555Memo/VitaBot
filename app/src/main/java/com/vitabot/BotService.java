@@ -2,24 +2,45 @@ package com.vitabot;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.ColorSpace;
 import android.graphics.Path;
-import android.hardware.HardwareBuffer;
-import android.view.Display;
+import android.graphics.PixelFormat;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
 
 public class BotService extends AccessibilityService {
     public static volatile boolean running = false;
     public static volatile String status = "ожидание";
+    public static int resCode = -1;
+    public static Intent data;
     private static final StringBuilder LOG = new StringBuilder();
-    private static final int CAP = 4;          // ячеек на полке
-    private static final double SAD = 20;      // порог похожести рисунков
-    private boolean sawTwoInTray = false;      // видели 2 одинаковых на полке => матч=3
+    private static final int CAP = 4;
+    private static final double SAD = 22;
+    private static final Object LOCK = new Object();
+    private static volatile Bitmap lastFrame;
+    private MediaProjection mp;
+    private VirtualDisplay vd;
+    private ImageReader reader;
+    private boolean projReady = false;
+    private int dispW, dispH, dispDpi;
+    private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
+    private final Handler main = new Handler(Looper.getMainLooper());
 
     public static String logTail() {
         String s = LOG.toString();
@@ -28,60 +49,101 @@ public class BotService extends AccessibilityService {
         for (int i = Math.max(0, p.length - 18); i < p.length; i++) r.append(p[i]).append('\n');
         return r.toString();
     }
-
     private static void log(String s) {
         LOG.append(s).append('\n');
         if (LOG.length() > 20000) LOG.delete(0, LOG.length() - 20000);
         status = s;
     }
-
     public void onAccessibilityEvent(AccessibilityEvent e) { }
     public void onInterrupt() { }
 
     public void onServiceConnected() {
-        Thread worker = new Thread(() -> {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        dispW = dm.widthPixels; dispH = dm.heightPixels; dispDpi = dm.densityDpi;
+        new Thread(() -> {
             while (true) {
                 try {
-                    if (!running) { Thread.sleep(400); continue; }
-                    step();
-                    Thread.sleep(1200);
-                } catch (Throwable t) {
-                    log("ошибка: " + t);
-                    try { Thread.sleep(1500); } catch (Exception ignored) { }
+                    if (!running) { Thread.sleep(300); continue; }
+                    if (!projReady) {
+                        if (resCode != -1) { final int c = resCode; final Intent d = data;
+                            main.post(() -> buildProjection(c, d)); }
+                        Thread.sleep(500); continue;
+                    }
+                    Bitmap im;
+                    synchronized (LOCK) { im = lastFrame; }
+                    if (im == null) { log("нет кадра"); Thread.sleep(300); continue; }
+                    step(im.copy(Bitmap.Config.ARGB_8888, false));
+                    Thread.sleep(450);
+                } catch (Throwable t) { log("ошибка: " + t);
+                    try { Thread.sleep(800); } catch (Exception ignored) { } }
+            }
+        }).start();
+    }
+
+    private void buildProjection(int code, Intent d) {
+        try {
+            MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            mp = m.getMediaProjection(code, d);
+            notif();
+            if (Build.VERSION.SDK_INT >= 34)
+                startForeground(1, notifObj(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else startForeground(1, notifObj());
+            reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
+            reader.setOnImageAvailableListener(r -> {
+                Image img = r.acquireLatestImage();
+                if (img != null) {
+                    try { Bitmap b = toBitmap(img); synchronized (LOCK) { lastFrame = b; } }
+                    catch (Throwable t) { }
+                    img.close();
                 }
-            }
-        });
-        worker.start();
+            }, main);
+            vd = mp.createVirtualDisplay("cap", dispW, dispH, dispDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, main);
+            projReady = true;
+            log("глаза включены: " + dispW + "x" + dispH);
+        } catch (Throwable t) { log("проекция: " + t); }
     }
 
-    private Bitmap shot() throws Exception {
-        final Bitmap[] out = new Bitmap[1];
-        final CountDownLatch latch = new CountDownLatch(1);
-        takeScreenshot(Display.DEFAULT_DISPLAY, getMainExecutor(), new TakeScreenshotCallback() {
-            public void onSuccess(ScreenshotResult r) {
-                HardwareBuffer hb = r.getHardwareBuffer();
-                Bitmap hard = Bitmap.wrapHardwareBuffer(hb, ColorSpace.get(ColorSpace.Named.SRGB));
-                out[0] = hard.copy(Bitmap.Config.ARGB_8888, false);
-                hb.close();
-                latch.countDown();
-            }
-            public void onFailure(int code) { latch.countDown(); }
-        });
-        latch.await(4, TimeUnit.SECONDS);
-        return out[0];
+    private Notification notifObj() {
+        return new Notification.Builder(this, "vitabot")
+            .setContentTitle("VitaBot").setContentText("Бот играет")
+            .setSmallIcon(android.R.drawable.ic_menu_camera).build();
+    }
+    private void notif() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= 26)
+            nm.createNotificationChannel(new NotificationChannel("vitabot", "VitaBot", NotificationManager.IMPORTANCE_LOW));
     }
 
-    private void tap(double fx, double fy, int w, int h) {
+    private static Bitmap toBitmap(Image image) {
+        int w = image.getWidth(), h = image.getHeight();
+        Image.Plane pl = image.getPlanes()[0];
+        ByteBuffer buf = pl.getBuffer();
+        int ps = pl.getPixelStride(), rs = pl.getRowStride(), lim = buf.limit();
+        Bitmap bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        int[] row = new int[w];
+        for (int y = 0; y < h; y++) {
+            int base = y * rs;
+            for (int x = 0; x < w; x++) {
+                int i = base + x * ps;
+                if (i + 3 >= lim) { row[x] = 0; continue; }
+                int r = buf.get(i) & 255, g = buf.get(i + 1) & 255, b = buf.get(i + 2) & 255, a = buf.get(i + 3) & 255;
+                row[x] = (a << 24) | (r << 16) | (g << 8) | b;
+            }
+            bmp.setPixels(row, 0, w, 0, y, w, 1);
+        }
+        return bmp;
+    }
+
+    private void tap(double fx, double fy) {
         Path p = new Path();
-        p.moveTo((float) (fx * w), (float) (fy * h));
+        p.moveTo((float) (fx * dispW), (float) (fy * dispH));
         dispatchGesture(new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(p, 0, 60)).build(), null, null);
+            .addStroke(new GestureDescription.StrokeDescription(p, 0, 50)).build(), null, null);
     }
-
     private static boolean white(int c) {
         return ((c >> 16) & 255) > 195 && ((c >> 8) & 255) > 195 && (c & 255) > 195;
     }
-
     private static double[] sig(Bitmap im, double x0, double y0, double bw, double bh) {
         double[] v = new double[100];
         int W = im.getWidth(), H = im.getHeight();
@@ -93,18 +155,12 @@ public class BotService extends AccessibilityService {
         }
         return v;
     }
-
     private static double dist(double[] a, double[] b) {
-        double d = 0;
-        for (int i = 0; i < 100; i++) d += Math.abs(a[i] - b[i]);
-        return d / 100;
+        double d = 0; for (int i = 0; i < 100; i++) d += Math.abs(a[i] - b[i]); return d / 100;
     }
-
     private static class Tile { double cx, cy, x0, y0, bw, bh; double[] s; }
 
-    private void step() throws Exception {
-        Bitmap im = shot();
-        if (im == null) { log("скриншот недоступен"); return; }
+    private void step(Bitmap im) {
         int W = im.getWidth(), H = im.getHeight();
         double k = 0.25;
         Bitmap sm = Bitmap.createScaledBitmap(im, (int) (W * k), (int) (H * k), true);
@@ -122,8 +178,7 @@ public class BotService extends AccessibilityService {
             int sp = 0; stack[sp++] = i; seen[i] = true;
             int minx = w, maxx = 0, miny = h, maxy = 0, area = 0;
             while (sp > 0) {
-                int p = stack[--sp], px = p % w, py = p / w;
-                area++;
+                int p = stack[--sp], px = p % w, py = p / w; area++;
                 if (px < minx) minx = px; if (px > maxx) maxx = px;
                 if (py < miny) miny = py; if (py > maxy) maxy = py;
                 if (px > 0 && mask[p - 1] && !seen[p - 1]) { seen[p - 1] = true; stack[sp++] = p - 1; }
@@ -140,64 +195,53 @@ public class BotService extends AccessibilityService {
                 tiles.add(t);
             }
         }
-        if (tiles.isEmpty()) { log("поле пусто или не вижу плиток"); running = false; return; }
+        if (tiles.isEmpty()) { log("кадр есть, плиток не вижу (открыто не то окно?)"); return; }
         ArrayList<double[]> tray = new ArrayList<>();
         for (int i = 0; i < CAP; i++) {
-            double sx = W * (0.27 + 0.115 * i), sw = W * 0.115;
-            double sy = H * 0.115, sh = H * 0.05;
+            double sx = W * (0.27 + 0.115 * i), sw = W * 0.115, sy = H * 0.115, sh = H * 0.05;
             int wn = 0, n = 0;
             for (int y = (int) sy; y < sy + sh; y += 4)
                 for (int x = (int) sx; x < sx + sw; x += 4) { n++; if (white(im.getPixel(x, y))) wn++; }
             if (wn > n * 0.25) tray.add(sig(im, sx, sy, sw, sh));
         }
         int occ = tray.size();
-        int[] trayCount = new int[tiles.size()];
+        int[] tc = new int[tiles.size()];
         for (int t = 0; t < tiles.size(); t++)
-            for (double[] s : tray) if (dist(tiles.get(t).s, s) < SAD) trayCount[t]++;
+            for (double[] s : tray) if (dist(tiles.get(t).s, s) < SAD) tc[t]++;
         for (int i = 0; i < tray.size(); i++)
             for (int j = i + 1; j < tray.size(); j++)
                 if (dist(tray.get(i), tray.get(j)) < SAD) sawTwoInTray = true;
-        int best = -1, bestScore = -1;
+        int best = -1, bs = -1;
         for (int t = 0; t < tiles.size(); t++) {
-            int score = -1;
-            if (trayCount[t] >= 2) score = 100;
-            else if (trayCount[t] == 1) score = (occ <= CAP - 2 || !sawTwoInTray) ? 80 : -1;
-            else {
-                int twins = 0;
-                for (int u = 0; u < tiles.size(); u++)
-                    if (u != t && dist(tiles.get(t).s, tiles.get(u).s) < SAD) twins++;
-                if (occ <= CAP - 2) score = twins >= 1 ? 50 : 10;
-            }
-            if (score > bestScore) { bestScore = score; best = t; }
+            int sc = -1;
+            if (tc[t] >= 2) sc = 100;
+            else if (tc[t] == 1) sc = (occ <= CAP - 2 || !sawTwoInTray) ? 80 : -1;
+            else { int tw2 = 0;
+                for (int u = 0; u < tiles.size(); u++) if (u != t && dist(tiles.get(t).s, tiles.get(u).s) < SAD) tw2++;
+                if (occ <= CAP - 2) sc = tw2 >= 1 ? 50 : 10; }
+            if (sc > bs) { bs = sc; best = t; }
         }
-        if (best < 0 || bestScore < 0) {
-            if (System.currentTimeMillis() - lastShuffle > 15000) {
-                lastShuffle = System.currentTimeMillis();
-                log("тупик: жму перемешивание");
-                tap(0.25, 0.931, W, H);
+        if (best < 0 || bs < 0) {
+            if (System.currentTimeMillis() - lastShuffle > 12000) {
+                lastShuffle = System.currentTimeMillis(); log("тупик: перемешивание"); tap(0.25, 0.931);
             } else log("тупик: жду");
             return;
         }
         Tile t = tiles.get(best);
-        log("ход: плитка @ " + (int) t.cx + "," + (int) t.cy + " полка=" + occ);
-        tap(t.cx / W, t.cy / H, W, H);
-        Thread.sleep(700);
-        Bitmap after = shot();
+        log("ход @ " + (int) t.cx + "," + (int) t.cy + " полка=" + occ);
+        tap(t.cx / W, t.cy / H);
+        try { Thread.sleep(500); } catch (Exception ignored) { }
+        Bitmap after; synchronized (LOCK) { after = lastFrame; }
         if (after != null) {
             int occ2 = 0;
             for (int i = 0; i < CAP; i++) {
-                double sx = W * (0.27 + 0.115 * i), sw = W * 0.115;
-                double sy = H * 0.115, sh = H * 0.05;
+                double sx = W * (0.27 + 0.115 * i), sw = W * 0.115, sy = H * 0.115, sh = H * 0.05;
                 int wn = 0, n = 0;
                 for (int y = (int) sy; y < sy + sh; y += 4)
                     for (int x = (int) sx; x < sx + sw; x += 4) { n++; if (white(after.getPixel(x, y))) wn++; }
                 if (wn > n * 0.25) occ2++;
             }
-            if (occ2 >= CAP && occ2 >= occ) {
-                log("полка забита: отмена хода");
-                tap(0.755, 0.931, W, H);
-                sawTwoInTray = true;
-            }
+            if (occ2 >= CAP && occ2 >= occ) { log("полка забита: отмена"); tap(0.755, 0.931); sawTwoInTray = true; }
         }
     }
 }
