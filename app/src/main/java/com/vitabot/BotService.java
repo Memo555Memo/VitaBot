@@ -37,6 +37,7 @@ public class BotService extends AccessibilityService {
     private VirtualDisplay vd;
     private ImageReader reader;
     private boolean projReady = false;
+    private boolean projTried = false;
     private int dispW, dispH, dispDpi;
     private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
@@ -68,10 +69,11 @@ public class BotService extends AccessibilityService {
                 try {
                     if (!running) { Thread.sleep(300); continue; }
                     if (!projReady) {
-                        if (resCode != -999 && data != null) {
+                        if (!projTried && resCode != -999 && data != null) {
+                            projTried = true;
                             buildProjection(resCode, data);
                         } else {
-                            log("жду разрешения");
+                            log("жду разрешения (нажми Старт заново)");
                         }
                         Thread.sleep(500);
                         continue;
@@ -91,34 +93,28 @@ public class BotService extends AccessibilityService {
 
     private void buildProjection(int code, Intent d) {
         try {
-            // 1. Сначала создаём канал и уведомление
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (Build.VERSION.SDK_INT >= 26)
                 nm.createNotificationChannel(new NotificationChannel("v", "V", NotificationManager.IMPORTANCE_LOW));
             Notification n = new Notification.Builder(this, "v")
                 .setContentTitle("VitaBot").setContentText("работает")
                 .setSmallIcon(android.R.drawable.ic_menu_camera).build();
-            
-            // 2. СТРОГО ПЕРЕД getMediaProjection - startForeground
             if (Build.VERSION.SDK_INT >= 34)
                 startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             else if (Build.VERSION.SDK_INT >= 26)
                 startForeground(1, n);
-            
-            // 3. Только теперь getMediaProjection
             MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             mp = m.getMediaProjection(code, d);
-            
-            // 4. Callback обязателен для Android 14+
             mp.registerCallback(new MediaProjection.Callback() {
-                @Override
                 public void onStop() {
-                    log("проекция остановлена");
+                    log("проекция упала: жми Старт заново");
                     projReady = false;
+                    projTried = false;
+                    running = false;
+                    resCode = -999;   // сброс протухшего токена
+                    data = null;
                 }
             }, main);
-            
-            // 5. ImageReader
             reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireLatestImage();
@@ -130,14 +126,13 @@ public class BotService extends AccessibilityService {
                     img.close();
                 }
             }, main);
-            
-            // 6. VirtualDisplay
             vd = mp.createVirtualDisplay("cap", dispW, dispH, dispDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, main);
             projReady = true;
             log("глаза: " + dispW + "x" + dispH);
         } catch (Throwable t) {
             log("проекция: " + t.toString());
+            projTried = false;
         }
     }
 
