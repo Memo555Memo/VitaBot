@@ -5,7 +5,9 @@ import android.accessibilityservice.GestureDescription;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
@@ -19,7 +21,6 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.DisplayMetrics;
-import android.util.Log;
 import android.view.accessibility.AccessibilityEvent;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -38,24 +39,17 @@ public class BotService extends AccessibilityService {
     private VirtualDisplay vd;
     private ImageReader reader;
     private boolean projReady = false;
-    private boolean asked = false;
     private int dispW, dispH, dispDpi;
     private boolean sawTwoInTray = false;
     private long lastShuffle = 0;
     private final Handler main = new Handler(Looper.getMainLooper());
-
-    public BotService() {
-        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
-            LOG.append("ПАДЕНИЕ ПОТОКА: ").append(Log.getStackTraceString(e)).append('\n');
-            status = "ПАДЕНИЕ ПОТОКА: " + e;
-        });
-    }
+    private SharedPreferences prefs;
 
     public static String logTail() {
         String s = LOG.toString();
         String[] p = s.split("\n");
         StringBuilder r = new StringBuilder();
-        for (int i = Math.max(0, p.length - 24); i < p.length; i++) r.append(p[i]).append('\n');
+        for (int i = Math.max(0, p.length - 18); i < p.length; i++) r.append(p[i]).append('\n');
         return r.toString();
     }
     private static void log(String s) {
@@ -67,70 +61,71 @@ public class BotService extends AccessibilityService {
     public void onInterrupt() { }
 
     public void onServiceConnected() {
-        log("onServiceConnected вызван");
-        try {
-            DisplayMetrics dm = getResources().getDisplayMetrics();
-            dispW = dm.widthPixels; dispH = dm.heightPixels; dispDpi = dm.densityDpi;
-            log("экран: " + dispW + "x" + dispH + " api=" + Build.VERSION.SDK_INT);
-            new Thread(() -> {
-                while (true) {
-                    try {
-                        if (!running) { Thread.sleep(300); continue; }
-                        if (!projReady) {
-                            if (resCode != -1 && data != null) { final int c = resCode; final Intent d = data;
-                                main.post(() -> buildProjection(c, d)); }
-                            else if (!asked) { asked = true; log("жду разрешения: нажми Старт и «Начать сейчас»"); }
-                            Thread.sleep(500); continue;
+        prefs = getSharedPreferences("vita", Context.MODE_PRIVATE);
+        resCode = prefs.getInt("resCode", -1);
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        dispW = dm.widthPixels;
+        dispH = dm.heightPixels;
+        dispDpi = dm.densityDpi;
+        log("старт: " + dispW + "x" + dispH + " resCode=" + resCode);
+        new Thread(() -> {
+            while (true) {
+                try {
+                    if (!running) { Thread.sleep(300); continue; }
+                    if (!projReady) {
+                        if (resCode != -1 && data != null) {
+                            buildProjection(resCode, data);
+                        } else {
+                            log("жду разрешения");
                         }
-                        Bitmap im;
-                        synchronized (LOCK) { im = lastFrame; }
-                        if (im == null) { log("нет кадра"); Thread.sleep(300); continue; }
-                        step(im.copy(Bitmap.Config.ARGB_8888, false));
-                        Thread.sleep(450);
-                    } catch (Throwable t) { log("ошибка потока: " + Log.getStackTraceString(t));
-                        try { Thread.sleep(800); } catch (Exception ignored) { } }
+                        Thread.sleep(500);
+                        continue;
+                    }
+                    Bitmap im;
+                    synchronized (LOCK) { im = lastFrame; }
+                    if (im == null) { Thread.sleep(300); continue; }
+                    step(im.copy(Bitmap.Config.ARGB_8888, false));
+                    Thread.sleep(450);
+                } catch (Throwable t) {
+                    log("ошибка: " + t.toString());
+                    try { Thread.sleep(800); } catch (Exception ignored) { }
                 }
-            }, "botloop").start();
-            log("поток запущен");
-        } catch (Throwable t) {
-            log("ПАДЕНИЕ ПРИ СТАРТЕ: " + Log.getStackTraceString(t));
-        }
+            }
+        }, "bot").start();
     }
 
     private void buildProjection(int code, Intent d) {
         try {
-            log("строю проекцию...");
-            notif();
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (Build.VERSION.SDK_INT >= 26)
+                nm.createNotificationChannel(new NotificationChannel("v", "V", NotificationManager.IMPORTANCE_LOW));
+            Notification n = new Notification.Builder(this, "v")
+                .setContentTitle("VitaBot").setContentText("работает")
+                .setSmallIcon(android.R.drawable.ic_menu_camera).build();
             if (Build.VERSION.SDK_INT >= 34)
-                startForeground(1, notifObj(), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            else startForeground(1, notifObj());
+                startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
+            else
+                startForeground(1, n);
             MediaProjectionManager m = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
             mp = m.getMediaProjection(code, d);
             reader = ImageReader.newInstance(dispW, dispH, PixelFormat.RGBA_8888, 2);
             reader.setOnImageAvailableListener(r -> {
                 Image img = r.acquireLatestImage();
                 if (img != null) {
-                    try { Bitmap b = toBitmap(img); synchronized (LOCK) { lastFrame = b; } }
-                    catch (Throwable t) { }
+                    try {
+                        Bitmap b = toBitmap(img);
+                        synchronized (LOCK) { lastFrame = b; }
+                    } catch (Throwable t) { }
                     img.close();
                 }
             }, main);
             vd = mp.createVirtualDisplay("cap", dispW, dispH, dispDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader.getSurface(), null, main);
             projReady = true;
-            log("глаза включены: " + dispW + "x" + dispH);
-        } catch (Throwable t) { log("ПАДЕНИЕ ПРОЕКЦИИ: " + Log.getStackTraceString(t)); }
-    }
-
-    private Notification notifObj() {
-        return new Notification.Builder(this, "vitabot")
-            .setContentTitle("VitaBot").setContentText("Бот играет")
-            .setSmallIcon(android.R.drawable.ic_menu_camera).build();
-    }
-    private void notif() {
-        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26)
-            nm.createNotificationChannel(new NotificationChannel("vitabot", "VitaBot", NotificationManager.IMPORTANCE_LOW));
+            log("глаза: " + dispW + "x" + dispH);
+        } catch (Throwable t) {
+            log("проекция: " + t.toString());
+        }
     }
 
     private static Bitmap toBitmap(Image image) {
@@ -213,7 +208,7 @@ public class BotService extends AccessibilityService {
                 tiles.add(t);
             }
         }
-        if (tiles.isEmpty()) { log("кадр есть, плиток не вижу"); return; }
+        if (tiles.isEmpty()) { log("плиток нет"); return; }
         ArrayList<double[]> tray = new ArrayList<>();
         for (int i = 0; i < CAP; i++) {
             double sx = W * (0.27 + 0.115 * i), sw = W * 0.115, sy = H * 0.115, sh = H * 0.05;
@@ -241,25 +236,13 @@ public class BotService extends AccessibilityService {
         }
         if (best < 0 || bs < 0) {
             if (System.currentTimeMillis() - lastShuffle > 12000) {
-                lastShuffle = System.currentTimeMillis(); log("тупик: перемешивание"); tap(0.25, 0.931);
-            } else log("тупик: жду");
+                lastShuffle = System.currentTimeMillis(); log("перемешать"); tap(0.25, 0.931);
+            } else log("тупик");
             return;
         }
         Tile t = tiles.get(best);
-        log("ход @ " + (int) t.cx + "," + (int) t.cy + " полка=" + occ);
+        log("ход " + (int) t.cx + "," + (int) t.cy + " полка=" + occ);
         tap(t.cx / W, t.cy / H);
         try { Thread.sleep(500); } catch (Exception ignored) { }
-        Bitmap after; synchronized (LOCK) { after = lastFrame; }
-        if (after != null) {
-            int occ2 = 0;
-            for (int i = 0; i < CAP; i++) {
-                double sx = W * (0.27 + 0.115 * i), sw = W * 0.115, sy = H * 0.115, sh = H * 0.05;
-                int wn = 0, n = 0;
-                for (int y = (int) sy; y < sy + sh; y += 4)
-                    for (int x = (int) sx; x < sx + sw; x += 4) { n++; if (white(after.getPixel(x, y))) wn++; }
-                if (wn > n * 0.25) occ2++;
-            }
-            if (occ2 >= CAP && occ2 >= occ) { log("полка забита: отмена"); tap(0.755, 0.931); sawTwoInTray = true; }
-        }
     }
 }
